@@ -84,6 +84,39 @@ console.log(A.statLine(0));
 console.log(A.statLine(1));
 if (A.stats[0].thrown === 0 || A.stats[1].thrown === 0)
   throw new Error('statistics not recorded');
+// shot history: every delivery in the match must be graded and recorded
+const history = A.shotHistory;
+console.log(`graded stones: ${history.length}, last grade ${A.lastGrade?.grade}`);
+if (history.length < 40) throw new Error('shot history too short: ' + history.length);
+for (const rec of history) {
+  if (!'SABCD'.includes(rec.grade)) throw new Error('bad grade ' + rec.grade);
+  if (rec.points < 0 || rec.points > 5) throw new Error('bad points ' + rec.points);
+  if (rec.survived && typeof rec.dist !== 'number')
+    throw new Error('survived stone without distance');
+  if (!rec.survived && rec.dist !== null)
+    throw new Error('removed stone with distance');
+}
+console.log(A.gradeSummary(0));
+console.log(A.gradeSummary(1));
+const mom = A.momentum();
+console.log(`momentum ${mom.toFixed(2)} (${A.momentumLabel(mom)})`);
+if (mom < -1 || mom > 1) throw new Error('momentum out of range');
+// grade ladder spot checks, straight from the skip's chart
+const ladder = [
+  [true, 10, 0, 'S'],
+  [true, 60, 0, 'A'],
+  [true, 100, 0, 'B'],
+  [true, 160, 0, 'C'],
+  [true, 240, 0, 'C'],
+  [true, 400, 0, 'D'],
+  [false, Infinity, 0, 'D'],
+  [true, 120, 1, 'S'],
+];
+for (const [survived, d, takeouts, want] of ladder) {
+  const got = A.gradeShot(0, survived, d, takeouts).letter;
+  if (got !== want) throw new Error(`gradeShot(${survived},${d},${takeouts})=${got} want ${want}`);
+}
+console.log('grade ladder ok');
 // pause toggling must not corrupt state
 A.startMatch(A.MODES[0]);
 A.togglePause();

@@ -47,6 +47,75 @@ let active=null, sweepHeat=0, sweepSide=0, lastPointer=null, keys={};
 let banner=null, aiTimer=0, aiPlan=null, msg='Choose a mode to begin.';
 let time0=performance.now(), demoScene=null, muted=false, audio=null;
 let paused=false, pauseStart=0;
+/* Shot history: one record per settled delivery, newest last. Powers
+   the grade readout, the momentum meter and the headless test hooks.
+   A record keeps where the stone finished (or that it was removed),
+   how far it stopped from the button, and the grade it earned. */
+let shotHistory=[];
+let lastGrade=null;
+function resetHistory(){
+  shotHistory=[];
+  lastGrade=null;
+}
+/* Grade a settled stone the way a skip would call it from the house:
+   buried on the button is a jewel, hogged or through is a gift. */
+function gradeShot(team,survived,distToButton,takeouts){
+  if(!survived) return {letter:'D',label:'lost stone',points:0};
+  if(takeouts>0&&distToButton<=HOUSE.r) return {letter:'S',label:'takeout + count',points:5};
+  if(distToButton<=36) return {letter:'S',label:'on the button',points:5};
+  if(distToButton<=74) return {letter:'A',label:'top four-foot',points:4};
+  if(distToButton<=112) return {letter:'B',label:'in the eight-foot',points:3};
+  if(distToButton<=HOUSE.r+SR) return {letter:'C',label:'counting edge',points:2};
+  if(distToButton<=HOUSE.r+SR+90) return {letter:'C',label:'guard / cover',points:1};
+  return {letter:'D',label:'through the house',points:0};
+}
+function recordShot(team,survived,distToButton,takeouts){
+  const grade=gradeShot(team,survived,distToButton,takeouts);
+  const rec={
+    end:endNum,
+    team:team,
+    stone:thrown[team],
+    survived:!!survived,
+    dist:survived?Math.round(distToButton):null,
+    takeouts:takeouts,
+    grade:grade.letter,
+    label:grade.label,
+    points:grade.points,
+  };
+  shotHistory.push(rec);
+  lastGrade=rec;
+  return rec;
+}
+/* Momentum: recent grade points, weighted toward the latest stones,
+   expressed as -1 (NOCTUA rolling) .. +1 (SOLARIS rolling). */
+function momentum(){
+  const recent=shotHistory.slice(-6);
+  if(!recent.length) return 0;
+  let sum=0,weight=0;
+  recent.forEach((rec,i)=>{
+    const w=i+1;
+    const signed=(rec.team===0?1:-1)*(rec.points-2);
+    sum+=signed*w;
+    weight+=3*w;
+  });
+  return clamp(sum/Math.max(1,weight),-1,1);
+}
+function momentumLabel(m){
+  if(m>0.45) return 'SOLARIS surging';
+  if(m>0.15) return 'SOLARIS edging it';
+  if(m<-0.45) return 'NOCTUA surging';
+  if(m<-0.15) return 'NOCTUA edging it';
+  return 'dead even';
+}
+function gradeSummary(team){
+  const mine=shotHistory.filter(r=>r.team===team);
+  if(!mine.length) return TEAMS[team].name+': no graded stones';
+  const avg=mine.reduce((a,r)=>a+r.points,0)/mine.length;
+  const best=mine.reduce((a,r)=>Math.max(a,r.points),0);
+  const letters=['D','C','C','B','A','S'];
+  return TEAMS[team].name+' avg grade '+letters[Math.round(avg)]+
+         ' · best '+letters[best]+' · '+mine.length+' graded';
+}
 /* Per-team shot statistics for the live-read panel: how many stones were
    delivered, how many finished counting, best (closest) stone distance. */
 let stats=[
@@ -173,7 +242,7 @@ function chime(win){ [523,659,784,win?1046:659].forEach((f,i)=>setTimeout(()=>to
 /* ---------- game flow ---------- */
 function startMatch(m){
   mode=m; endNum=1; score=[0,0]; endScores=[]; hammer=0;
-  paused=false; resetStats();
+  paused=false; resetStats(); resetHistory();
   logLines=['Match begins — SOLARIS holds the hammer.'];
   startEnd();
 }
@@ -231,8 +300,19 @@ function settleShot(){
     if(d<=HOUSE.r+SR) stats[s.team].counting++;
     if(d<stats[s.team].bestDist) stats[s.team].bestDist=d;
   }
+  let takeouts=0;
   if(s) for(const r of removed)
-    if(r!==s&&r.team!==s.team) stats[s.team].takeouts++;
+    if(r!==s&&r.team!==s.team){ stats[s.team].takeouts++; takeouts++; }
+  /* grade + history: every settled delivery leaves a record, and a
+     jewel (S/A) earns a log line so the shot log tells the story. */
+  if(s){
+    const survived=stones.includes(s);
+    const rec=recordShot(s.team,survived,survived?dist(s,HOUSE):Infinity,takeouts);
+    if(rec.grade==='S'||rec.grade==='A')
+      logLines.unshift(TEAMS[s.team].name+' stone '+s.id+': '+rec.grade+' — '+rec.label+'.');
+    else if(!survived)
+      logLines.unshift(TEAMS[s.team].name+' stone '+s.id+': D — '+rec.label+'.');
+  }
   trails=trails.filter(tr=>stones.includes(tr.stone));
   if(thrown[0]>=mode.stones&&thrown[1]>=mode.stones){ finishEnd(); return; }
   turnTeam=1-turnTeam; resetAim(); state='aim';
@@ -629,21 +709,39 @@ function drawHUD(t){
   ctx.font='13.5px Georgia';ctx.fillStyle='rgba(190,225,250,.9)';
   ctx.fillText(statLine(0),1048,478);
   ctx.fillText(statLine(1),1048,497);
+  /* grade + momentum: last stone's letter, both teams' average grade,
+     and a centre-zero bar leaning toward whoever is rolling. */
+  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';
+  ctx.fillText('SHOT GRADES',1048,522);
+  ctx.font='13.5px Georgia';ctx.fillStyle='rgba(190,225,250,.9)';
+  ctx.fillText(lastGrade
+    ? 'Last: '+TEAMS[lastGrade.team].name+' '+lastGrade.grade+' — '+lastGrade.label
+    : 'Last: —',1048,542);
+  ctx.fillText(gradeSummary(0),1048,560);
+  ctx.fillText(gradeSummary(1),1048,578);
+  const mom=momentum();
+  ctx.fillStyle='rgba(255,255,255,.14)';rr(1048,588,348,12,6);ctx.fill();
+  ctx.fillStyle=mom>=0?TEAMS[0].color:TEAMS[1].color;
+  const momW=Math.abs(mom)*174;
+  rr(mom>=0?1222:1222-momW,588,Math.max(4,momW),12,6);ctx.fill();
+  ctx.fillStyle='#fff';ctx.fillRect(1221,586,2,16);
+  ctx.fillStyle='rgba(220,240,255,.92)';ctx.font='13px Georgia';
+  ctx.fillText('Momentum: '+momentumLabel(mom),1048,616);
   /* current forecast: where each band will sit in ~4 s, so the player
      can time a delivery to ride (or dodge) a drifting current. */
-  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('CURRENT FORECAST (+4s)',1048,512);
+  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('CURRENT FORECAST (+4s)',1048,644);
   ctx.font='14px Georgia';
   currents(t+4).forEach((b,i)=>{
     const names=['tailwind','cross','house'];
     const drift=Math.round(b.y-currents(t)[i].y);
-    ctx.fillStyle='rgba('+b.hue+',.85)';rr(1048,524+i*24,40,13,6);ctx.fill();
+    ctx.fillStyle='rgba('+b.hue+',.85)';rr(1048,654+i*22,40,13,6);ctx.fill();
     ctx.fillStyle='#dff2ff';
     ctx.fillText(names[i]+' band '+(b.dir>0?'→':'←')+' '+
-      (drift===0?'holding':(drift>0?'sinking ':'rising ')+Math.abs(drift)+'px'),1098,535+i*24);
+      (drift===0?'holding':(drift>0?'sinking ':'rising ')+Math.abs(drift)+'px'),1098,665+i*22);
   });
-  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('SHOT LOG',1048,540+72);
+  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('SHOT LOG',1048,740);
   ctx.fillStyle='rgba(220,240,255,.88)';ctx.font='14px Georgia';
-  logLines.slice(0,4).forEach((s,i)=>wrap(s,1048,638+i*40,348,19,2));
+  logLines.slice(0,2).forEach((s,i)=>wrap(s,1048,762+i*24,348,19,1));
   addButton(1048,812,164,44,'RESTART (R)','#2ee6d6',()=>startMatch(mode));
   addButton(1228,812,164,44,'MENU (ESC)','#8fd8ff',()=>{state='menu';});
 }
@@ -872,7 +970,9 @@ requestAnimationFrame(frame);
 window.__aurora={get state(){return state;},startMatch,deliver,scoreEnd,simulate,planAI,
   get stones(){return stones;},get score(){return score;},get turnTeam(){return turnTeam;},
   get endNum(){return endNum;},get thrown(){return thrown;},get stats(){return stats;},
-  get paused(){return paused;},togglePause,statLine,currents,update,MODES};
+  get paused(){return paused;},togglePause,statLine,currents,update,MODES,
+  get shotHistory(){return shotHistory;},get lastGrade(){return lastGrade;},
+  gradeShot,momentum,momentumLabel,gradeSummary};
 </script>
 </body>
 </html>
