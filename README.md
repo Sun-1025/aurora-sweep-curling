@@ -48,8 +48,14 @@ your guards and calls takeouts when you sit shot, at three difficulties.
 | ← → | fine angle |
 | Hold & release mouse, or SPACE | deliver |
 | Mouse wiggle / tap A D while sliding | sweep |
+| Touch drag / release / swipe | aim / deliver / sweep |
 | 1–4, D | mode, AI difficulty (menu) |
-| R / ESC / M | restart / menu / mute |
+| R / ESC / P / M | restart / menu / pause / mute |
+
+The right panel now also carries a **current forecast** — where each aurora
+band will sit in four seconds, so a delivery can be timed to ride a band as
+it sinks onto the house — and per-team shot statistics (stones counting,
+best distance to the button, takeouts) under the live read.
 
 ## Run it
 
@@ -57,6 +63,9 @@ Open `game/index.html` in desktop Chrome — no build, no server, no network.
 Or serve it: `node main.ts --serve` (Node 22+) → http://localhost:8787
 Hand in: `MAKEFUN_OUTPUT_DIR=out node main.ts` writes `out/dossier.json`
 Self-check the deliverable: `node main.ts --check`
+Headless full-match verification: `node tests/headless-match.mjs`
+(plays a complete Quick Match in a stubbed DOM and asserts score,
+statistics and pause behaviour)
 
 ## Layout
 
