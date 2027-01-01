@@ -46,10 +46,37 @@ let aim={angle:-0.035, power:61, spin:0.65};
 let active=null, sweepHeat=0, sweepSide=0, lastPointer=null, keys={};
 let banner=null, aiTimer=0, aiPlan=null, msg='Choose a mode to begin.';
 let time0=performance.now(), demoScene=null, muted=false, audio=null;
+let paused=false, pauseStart=0;
+/* Per-team shot statistics for the live-read panel: how many stones were
+   delivered, how many finished counting, best (closest) stone distance. */
+let stats=[
+  {thrown:0,counting:0,bestDist:Infinity,takeouts:0},
+  {thrown:0,counting:0,bestDist:Infinity,takeouts:0}
+];
+function resetStats(){
+  stats=[{thrown:0,counting:0,bestDist:Infinity,takeouts:0},
+         {thrown:0,counting:0,bestDist:Infinity,takeouts:0}];
+}
+function statLine(t){
+  const s=stats[t];
+  if(!s.thrown) return TEAMS[t].name+': no stones yet';
+  const best=isFinite(s.bestDist)?Math.round(s.bestDist)+'px from button':'—';
+  return TEAMS[t].name+': '+s.counting+'/'+s.thrown+' counting · best '+best+
+         (s.takeouts?' · '+s.takeouts+' takeout'+(s.takeouts>1?'s':''):'');
+}
 let stars=[]; for(let i=0;i<170;i++) stars.push({x:Math.random()*W,y:Math.random()*H,r:Math.random()*1.6+.4,p:Math.random()*6.28});
 let snow=[];  for(let i=0;i<90;i++) snow.push({x:Math.random()*W,y:Math.random()*H,s:8+Math.random()*22,r:Math.random()*2+.6});
 let buttons=[], simMode=false;
-function now(){return demoScene? 42.0 : (performance.now()-time0)/1000;}
+function now(){
+  if(demoScene) return 42.0;
+  const t=(paused?pauseStart:performance.now());
+  return (t-time0)/1000;
+}
+function togglePause(){
+  if(state==='menu'||state==='over') return;
+  if(paused){ time0+=performance.now()-pauseStart; paused=false; }
+  else{ pauseStart=performance.now(); paused=true; }
+}
 function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
 function fmt(n){return (n<10?'0':'')+n;}
@@ -146,6 +173,7 @@ function chime(win){ [523,659,784,win?1046:659].forEach((f,i)=>setTimeout(()=>to
 /* ---------- game flow ---------- */
 function startMatch(m){
   mode=m; endNum=1; score=[0,0]; endScores=[]; hammer=0;
+  paused=false; resetStats();
   logLines=['Match begins — SOLARIS holds the hammer.'];
   startEnd();
 }
@@ -168,6 +196,7 @@ function deliver(team,angle,power,spin){
                           .map(o=>({o,x:o.x,y:o.y}));
   }
   stones.push(s); active=s; thrown[team]++;
+  stats[team].thrown++;
   state='slide'; sweepHeat=0;
   noiseBurst(.5,.06,500);
   msg=TEAMS[team].name+' stone '+s.id+' away'+(team===0?' — sweep with mouse wiggle or A/D taps!':' — NOCTUA sweeps…');
@@ -195,6 +224,15 @@ function settleShot(){
   }
   for(const r of removed){ stones=stones.filter(o=>o!==r); burst(r.x,r.y,TEAMS[r.team].color); }
   if(removed.length&&s&&removed.includes(s)) logLines.unshift(TEAMS[s.team].name+' stone removed (out / hogged).');
+  /* statistics: a delivered stone that survives in the house counts;
+     knocking an opponent stone out of the house is a takeout. */
+  if(s&&stones.includes(s)){
+    const d=dist(s,HOUSE);
+    if(d<=HOUSE.r+SR) stats[s.team].counting++;
+    if(d<stats[s.team].bestDist) stats[s.team].bestDist=d;
+  }
+  if(s) for(const r of removed)
+    if(r!==s&&r.team!==s.team) stats[s.team].takeouts++;
   trails=trails.filter(tr=>stones.includes(tr.stone));
   if(thrown[0]>=mode.stones&&thrown[1]>=mode.stones){ finishEnd(); return; }
   turnTeam=1-turnTeam; resetAim(); state='aim';
@@ -539,7 +577,7 @@ function drawHUD(t){
   });
   ctx.textAlign='left';ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('CONTROLS',44,706);
   ctx.fillStyle='rgba(220,240,255,.92)';ctx.font='14.5px Georgia';
-  ['Mouse aim · wheel power · hold & release: deliver','← → fine angle · Q/E curl · SPACE deliver','While sliding: wiggle mouse / tap A D to sweep','1–4 mode · D difficulty · R restart · M mute']
+  ['Mouse / touch aim · wheel power · release: deliver','← → fine angle · Q/E curl · SPACE deliver','While sliding: wiggle / swipe / tap A D to sweep','1–4 mode · D difficulty · R restart · P pause · M mute']
     .forEach((s,i)=>ctx.fillText(s,44,732+i*24));
   if(state==='aim'&&turnTeam===0) addButton(44,812,312,44,'DELIVER  (SPACE)','#ffb02e',()=>{ensureAudio();deliver(0,aim.angle,aim.power,aim.spin);});
 
@@ -588,9 +626,24 @@ function drawHUD(t){
   wrap(shot.team===-1?'House is empty — first stone in sets the target.':
     TEAMS[shot.team].name+' holds shot rock, counting '+shot.points+'. '+
     (shot.team===0?'Protect it with a guard.':'Take it out or out-draw it.'),1048,454,348,21,3);
-  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('SHOT LOG',1048,540);
+  ctx.font='13.5px Georgia';ctx.fillStyle='rgba(190,225,250,.9)';
+  ctx.fillText(statLine(0),1048,478);
+  ctx.fillText(statLine(1),1048,497);
+  /* current forecast: where each band will sit in ~4 s, so the player
+     can time a delivery to ride (or dodge) a drifting current. */
+  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('CURRENT FORECAST (+4s)',1048,512);
+  ctx.font='14px Georgia';
+  currents(t+4).forEach((b,i)=>{
+    const names=['tailwind','cross','house'];
+    const drift=Math.round(b.y-currents(t)[i].y);
+    ctx.fillStyle='rgba('+b.hue+',.85)';rr(1048,524+i*24,40,13,6);ctx.fill();
+    ctx.fillStyle='#dff2ff';
+    ctx.fillText(names[i]+' band '+(b.dir>0?'→':'←')+' '+
+      (drift===0?'holding':(drift>0?'sinking ':'rising ')+Math.abs(drift)+'px'),1098,535+i*24);
+  });
+  ctx.fillStyle='#8fd8ff';ctx.font='700 15px Georgia';ctx.fillText('SHOT LOG',1048,540+72);
   ctx.fillStyle='rgba(220,240,255,.88)';ctx.font='14px Georgia';
-  logLines.slice(0,7).forEach((s,i)=>wrap(s,1048,566+i*40,348,19,2));
+  logLines.slice(0,4).forEach((s,i)=>wrap(s,1048,638+i*40,348,19,2));
   addButton(1048,812,164,44,'RESTART (R)','#2ee6d6',()=>startMatch(mode));
   addButton(1228,812,164,44,'MENU (ESC)','#8fd8ff',()=>{state='menu';});
 }
@@ -697,6 +750,35 @@ cv.addEventListener('mouseup',()=>{
   }
   charging=false;
 });
+/* Touch mirrors the mouse: drag to aim, release to deliver, swipe
+   side-to-side while the stone slides to sweep. */
+cv.addEventListener('touchstart',e=>{
+  e.preventDefault(); ensureAudio();
+  const t=e.changedTouches[0], p=canvasPos(t);
+  for(const b of buttons) if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){b.fn();return;}
+  if(state==='aim'&&turnTeam===0){charging=true;chargeStart=performance.now();}
+  lastPointer=p;
+},{passive:false});
+cv.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  const t=e.changedTouches[0], p=canvasPos(t);
+  if(state==='aim'&&turnTeam===0&&p.y<HACK.y-40)
+    aim.angle=clamp(Math.atan2(p.x-HACK.x,-(p.y-HACK.y)),-0.22,0.22);
+  if(state==='slide'&&active&&active.team===0&&lastPointer){
+    const dx=Math.abs(p.x-lastPointer.x);
+    if(dx>3) sweepHeat=clamp(sweepHeat+dx/260,0,1);
+  }
+  lastPointer=p;
+},{passive:false});
+cv.addEventListener('touchend',e=>{
+  e.preventDefault();
+  if(charging&&state==='aim'&&turnTeam===0){
+    const held=(performance.now()-chargeStart)/1000;
+    if(held>0.12) aim.power=clamp(45+held*55,30,100);
+    deliver(0,aim.angle,aim.power,aim.spin);
+  }
+  charging=false;
+},{passive:false});
 let lastTap={};
 window.addEventListener('keydown',e=>{
   ensureAudio();
@@ -705,6 +787,8 @@ window.addEventListener('keydown',e=>{
   if(k>='1'&&k<='4'&&(state==='menu')){startMatch(MODES[+k-1]);return;}
   if(k==='d'&&state==='menu'){diff=(diff+1)%3;return;}
   if(k==='m'){muted=!muted;return;}
+  if(k==='p'){togglePause();return;}
+  if(paused) return;
   if(k==='r'){startMatch(mode);return;}
   if(k==='escape'){state='menu';return;}
   if(k==='enter'&&state==='over'){startMatch(mode);return;}
@@ -770,14 +854,25 @@ if(q.get('demo')) demoSetup(q.get('demo'));
 let last=performance.now();
 function frame(ts){
   const dt=clamp((ts-last)/1000,0,0.05);last=ts;
-  if(!demoScene) update(dt);
+  if(!demoScene&&!paused) update(dt);
   draw(now());
+  if(paused){
+    ctx.save();ctx.textAlign='center';
+    ctx.fillStyle='rgba(4,12,28,.55)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff';ctx.font='700 54px Georgia';
+    ctx.fillText('PAUSED',W/2,H/2-10);
+    ctx.fillStyle='#cfe8ff';ctx.font='italic 19px Georgia';
+    ctx.fillText('press P to resume — the currents wait with you',W/2,H/2+32);
+    ctx.restore();
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 /* exposed for headless verification */
 window.__aurora={get state(){return state;},startMatch,deliver,scoreEnd,simulate,planAI,
-  get stones(){return stones;},get score(){return score;},get turnTeam(){return turnTeam;},get endNum(){return endNum;},get thrown(){return thrown;},update,MODES};
+  get stones(){return stones;},get score(){return score;},get turnTeam(){return turnTeam;},
+  get endNum(){return endNum;},get thrown(){return thrown;},get stats(){return stats;},
+  get paused(){return paused;},togglePause,statLine,currents,update,MODES};
 </script>
 </body>
 </html>
